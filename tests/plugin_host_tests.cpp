@@ -265,6 +265,55 @@ static void check_game_side() {
   }
 }
 
+// Every frame must hand the game an explicit, positive zero on the steering input. A frame
+// without the event would leave the game with whatever it saw last.
+static bool stays_neutral(int frames) {
+  for (int i = 0; i < frames; ++i) {
+    const float value = raw_steering();  // -2 if no steering event was reported
+    if (value != 0.0f || std::signbit(value)) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+// Left and right, each followed by an explicit neutral command and by a lost client.
+static void check_neutral() {
+  HANDLE pipe = connect_client();
+  CHECK(pipe != INVALID_HANDLE_VALUE);
+  if (pipe == INVALID_HANDLE_VALUE) return;
+  for (const float side : {0.2f, -0.2f}) {
+    Command steer;
+    steer.enabled = true;
+    steer.steering_enabled = true;
+    steer.steering = side;
+    const auto reached = [side](const Frame& x) { return x.v[2] * side > 0.0f && std::fabs(x.v[2]) >= 0.19f; };
+    CHECK(hold_until(pipe, steer, reached));
+    CHECK(raw_steering() * side < 0.0f);  // the game's sign is the opposite
+
+    // Armed neutral, as the binding helper's -Direction Neutral sends it, held for 400 ms.
+    Command neutral = steer;
+    neutral.steering = 0.0f;
+    CHECK(hold_until(pipe, neutral, [](const Frame& x) { return x.v[2] == 0.0f; }));
+    for (int i = 0; i < 10; ++i) {
+      CHECK(send_cmd_v2(pipe, neutral));
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      CHECK(stays_neutral(3));
+    }
+
+    // Disconnect while steering: neutral without any further message, and it stays so.
+    CHECK(hold_until(pipe, steer, reached));
+    CloseHandle(pipe);
+    CHECK(wait_for([](const Frame& x) { return x.v[2] == 0.0f; }));
+    CHECK(stays_neutral(60));  // well past both timeouts
+    pipe = connect_client();
+    CHECK(pipe != INVALID_HANDLE_VALUE);
+    if (pipe == INVALID_HANDLE_VALUE) return;
+    CHECK(stays_neutral(3));  // a new client inherits nothing
+  }
+  CloseHandle(pipe);
+  CHECK(wait_for(is_zero));
+}
+
 static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game_id) {
   scs_input_init_params_v100_t params;
   std::memset(&params, 0, sizeof(params));
@@ -305,6 +354,7 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
 
   CloseHandle(pipe);
   check_game_side();
+  check_neutral();
   check_status_reply();
   pipe = connect_client();  // write-only clients keep working
   CHECK(pipe != INVALID_HANDLE_VALUE);
