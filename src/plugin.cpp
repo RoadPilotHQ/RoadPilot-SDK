@@ -2,9 +2,11 @@
 // callbacks and InputState; all decisions live in InputState.
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #include "amtrucks/scssdk_ats.h"
 #include "amtrucks/scssdk_input_ats.h"
@@ -29,6 +31,16 @@ std::uint64_t now_ms() {
       duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+// A game frame counts as recent for this long.
+constexpr std::uint64_t kPollingWindowMs = 500;
+
+// What happened on the pipe thread and still has to be written to the game log. The SCS log
+// function may only be called on the game thread.
+constexpr unsigned kLogConnected = 0x01;
+constexpr unsigned kLogDisconnected = 0x02;
+constexpr unsigned kLogFirstCommand = 0x04;
+constexpr unsigned kLogInvalid = 0x08;
+
 struct Plugin final : MessageSink {
   InputState state;
   scs_log_t log = nullptr;
@@ -36,19 +48,100 @@ struct Plugin final : MessageSink {
   Output frame{};  // snapshot taken once per game frame
   scs_u32_t next_input = kInputCount;
 
-  void on_message(const std::uint8_t* data, std::size_t size) override {
-    const ParseStatus status = state.handle_message(data, size, now_ms());
-    if (status != ParseStatus::Ok && log) {
+  std::mutex status_mutex;  // guards status and last_frame_ms
+  Status status;
+  std::uint64_t last_frame_ms = 0;
+  std::atomic<unsigned> pending_log{0};
+  bool logged_polling = false;   // game thread only
+  bool logged_steering = false;  // game thread only
+
+  void on_connect() override {
+    {
+      std::lock_guard<std::mutex> lock(status_mutex);
+      status.accepted = 0;
+      status.rejected = 0;
+      status.last_parse = ParseStatus::Ok;
+    }
+    pending_log |= kLogConnected;
+  }
+
+  std::size_t on_message(const std::uint8_t* data, std::size_t size, std::uint8_t* reply,
+                         std::size_t reply_capacity) override {
+    if (is_status_query(data, size)) {
+      if (reply_capacity < kStatusSize) return 0;
+      std::lock_guard<std::mutex> lock(status_mutex);
+      Status current = status;
+      current.game_polling = last_frame_ms != 0 && now_ms() - last_frame_ms <= kPollingWindowMs;
+      const auto encoded = encode_status(current);
+      std::memcpy(reply, encoded.data(), encoded.size());
+      return encoded.size();
+    }
+    const ParseStatus parsed = state.handle_message(data, size, now_ms());
+    std::lock_guard<std::mutex> lock(status_mutex);
+    status.last_parse = parsed;
+    if (parsed == ParseStatus::Ok) {
+      if (status.accepted++ == 0) pending_log |= kLogFirstCommand;
+    } else if (status.rejected++ == 0) {
+      pending_log |= kLogInvalid;  // once per connection, so a bad client cannot flood the log
+    }
+    return 0;
+  }
+
+  void on_disconnect() override {
+    state.on_disconnect();
+    pending_log |= kLogDisconnected;
+  }
+
+  void message(const char* text) const {
+    if (log) log(SCS_LOG_TYPE_message, text);
+  }
+
+  // Game thread, once per frame: take the snapshot, record it and write the pending log lines.
+  void next_frame() {
+    const std::uint64_t now = now_ms();
+    frame = state.poll(now);
+    {
+      std::lock_guard<std::mutex> lock(status_mutex);
+      last_frame_ms = now;
+      ++status.frames;
+      status.armed = frame.enabled;
+      status.steering_active = frame.steering_active;
+      status.steering = frame.steering;
+      status.throttle = frame.throttle;
+      status.brake = frame.brake;
+    }
+    if (!logged_polling) {
+      logged_polling = true;
+      message("[roadpilot-input] the game is polling the device");
+    }
+    const unsigned events = pending_log.exchange(0);
+    if (events & kLogConnected) {
+      logged_steering = false;
+      message("[roadpilot-input] pipe client connected");
+    }
+    if (events & kLogFirstCommand) message("[roadpilot-input] first valid command received");
+    if ((events & kLogInvalid) && log) {
       log(SCS_LOG_TYPE_warning, "[roadpilot-input] invalid message, input disarmed");
     }
+    if (events & kLogDisconnected) {
+      message("[roadpilot-input] pipe client disconnected, input disarmed");
+    }
+    if (!logged_steering && frame.steering != 0.0f) {
+      logged_steering = true;
+      message(
+          "[roadpilot-input] delivering non-zero steering to the game; if the wheel does not "
+          "move, bind the RoadPilot Input steering axis in the controls options");
+    }
   }
-  void on_disconnect() override { state.on_disconnect(); }
 };
 
 std::unique_ptr<Plugin> g_plugin;
 
 SCSAPI_VOID input_active_callback(const scs_u8_t active, const scs_context_t context) {
-  if (!active) static_cast<Plugin*>(context)->state.disarm();
+  Plugin& p = *static_cast<Plugin*>(context);
+  if (!active) p.state.disarm();
+  p.message(active ? "[roadpilot-input] device activated by the game"
+                   : "[roadpilot-input] device deactivated by the game, input disarmed");
 }
 
 SCSAPI_RESULT input_event_callback(scs_input_event_t* const event_info, const scs_u32_t flags,
@@ -56,7 +149,7 @@ SCSAPI_RESULT input_event_callback(scs_input_event_t* const event_info, const sc
   Plugin& p = *static_cast<Plugin*>(context);
   if (flags & (SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame |
                SCS_INPUT_EVENT_CALLBACK_FLAG_first_after_activation)) {
-    p.frame = p.state.poll(now_ms());
+    p.next_frame();
     p.next_input = 0;
   }
   if (p.next_input >= kInputCount) return SCS_RESULT_not_found;

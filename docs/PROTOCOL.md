@@ -1,9 +1,10 @@
 # RoadPilot Input pipe protocol, versions 1 and 2
 
 Transport: Windows named pipe `\\.\pipe\roadpilot-input-v1`, created by the plugin
-(inbound only, message mode, one client at a time, remote clients rejected). The
-client opens it for writing and sends **one message per write**. The plugin never
-writes back.
+(duplex, message mode, one client at a time, remote clients rejected). A client
+opens it for writing and sends **one message per write**. The plugin writes only
+in answer to a [status query](#status-query); a write-only client never receives
+anything.
 
 ## Message (16 bytes, little endian)
 
@@ -119,3 +120,45 @@ combines several devices bound to the same function (sum, maximum, last writer) 
 take control that do not depend on that interaction: disarm in the client (kill switch),
 unbind the RoadPilot axis, close the pipe client, remove the plugin. Treat any in-game
 behaviour as unverified until it has been tested.
+
+## Status query
+
+The acknowledgement of this protocol. A client that opened the pipe for **reading and
+writing** may ask at any time what the plugin received and what it hands to the game.
+Commands are never answered on their own.
+
+Query (8 bytes): `R` `P` `I` `Q`, version `u16 = 1`, reserved `u16 = 0`.
+
+Reply (32 bytes, little endian):
+
+| Offset | Size | Field        | Meaning                                                  |
+|-------:|-----:|--------------|----------------------------------------------------------|
+| 0      | 4    | magic        | bytes `R` `P` `I` `A`                                    |
+| 4      | 2    | version      | `1`                                                      |
+| 6      | 1    | `flags`      | bit 0 game polled the device in the last 500 ms, bit 1 armed, bit 2 steering active |
+| 7      | 1    | `last_parse` | last command message: 0 ok, 1 size, 2 magic, 3 version, 4 reserved/flags, 5 enabled, 6 non-finite |
+| 8      | 4    | `accepted`   | u32, valid commands on this connection                   |
+| 12     | 4    | `rejected`   | u32, invalid messages on this connection                 |
+| 16     | 4    | `frames`     | u32, game frames since the plugin started                |
+| 20     | 4    | `steering`   | float32, value handed to the game in the last frame      |
+| 24     | 4    | `throttle`   | float32, same                                            |
+| 28     | 4    | `brake`      | float32, same                                            |
+
+- A query only reads. It never arms or disarms and does **not** count as a heartbeat.
+- `armed`, `steering_active` and the values describe the last game frame, so they are
+  stale when bit 0 is clear.
+- Read each reply before sending the next query. A client that lets replies pile up is
+  disconnected (which disarms).
+- The reply proves delivery to the game's Input API, **not** that the truck reacts: that
+  also needs the axis to be bound in the game's controls options.
+- A plugin built before this section existed creates the pipe inbound only, so opening it
+  for reading fails with access denied. Open it write-only then, and do not send queries
+  to it (it would treat one as an invalid message and disarm).
+
+## Diagnostics in the game log
+
+The plugin writes `[roadpilot-input]` lines for: ready, device activated or deactivated,
+the game polling the device, client connected or disconnected, the first valid command,
+the first invalid message of a connection and the first non-zero steering handed to the
+game. All lines are written from the game thread, so they appear only while the game is
+polling the device.

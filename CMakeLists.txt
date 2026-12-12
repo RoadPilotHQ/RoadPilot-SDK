@@ -67,15 +67,29 @@ if(ROADPILOT_BUILD_TESTS)
   add_test(NAME core_tests COMMAND roadpilot_core_tests)
 
   if(ROADPILOT_BUILD_PLUGIN)
+    # The same plugin, listening on a test pipe: the shipped pipe may belong to a running game.
+    add_library(roadpilot_input_plugin_test SHARED src/plugin.cpp src/pipe_server.cpp src/roadpilot_input.def)
+    target_include_directories(roadpilot_input_plugin_test PRIVATE ${_scs_includes})
+    target_compile_definitions(roadpilot_input_plugin_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+      ROADPILOT_PIPE_NAME="\\\\\\\\.\\\\pipe\\\\roadpilot-input-test")
+    target_link_libraries(roadpilot_input_plugin_test PRIVATE roadpilot_input_core)
+    # Same file name as the shipped DLL (the .def names it), in a directory of its own.
+    set_target_properties(roadpilot_input_plugin_test PROPERTIES OUTPUT_NAME "roadpilot-input"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin"
+      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin")
+    if(MSVC)
+      target_compile_options(roadpilot_input_plugin_test PRIVATE /W4 /permissive- /utf-8)
+    endif()
+
     add_executable(roadpilot_plugin_host_tests tests/plugin_host_tests.cpp)
     target_include_directories(roadpilot_plugin_host_tests PRIVATE ${_scs_includes})
     target_link_libraries(roadpilot_plugin_host_tests PRIVATE roadpilot_input_core)
     target_compile_definitions(roadpilot_plugin_host_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
-      ROADPILOT_PLUGIN_PATH="$<TARGET_FILE:roadpilot_input_plugin>")
+      ROADPILOT_PLUGIN_PATH="$<TARGET_FILE:roadpilot_input_plugin_test>")
     if(MSVC)
       target_compile_options(roadpilot_plugin_host_tests PRIVATE /W4 /permissive- /utf-8)
     endif()
-    add_dependencies(roadpilot_plugin_host_tests roadpilot_input_plugin)
+    add_dependencies(roadpilot_plugin_host_tests roadpilot_input_plugin_test)
     add_test(NAME plugin_host_tests COMMAND roadpilot_plugin_host_tests)
     set_tests_properties(plugin_host_tests PROPERTIES TIMEOUT 60)
   endif()

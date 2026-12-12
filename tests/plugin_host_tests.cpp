@@ -4,9 +4,11 @@
 // game accepts or applies the input; that must be verified in ATS/ETS2.
 #include <windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -17,7 +19,8 @@
 
 using namespace roadpilot::input;
 
-static const char* const kDefaultPipeName = "\\\\.\\pipe\\roadpilot-input-v1";
+// The test build's pipe: never the one a running game owns.
+static const char* const kDefaultPipeName = "\\\\.\\pipe\\roadpilot-input-test";
 typedef SCSAPI_RESULT_FPTR(init_fn_t)(const scs_u32_t, const scs_input_init_params_t* const);
 typedef SCSAPI_VOID_FPTR(shutdown_fn_t)(void);
 
@@ -124,9 +127,9 @@ static bool hold_until(HANDLE pipe, const Command& c, P pred, int max_ms = 2000)
   return false;
 }
 
-static HANDLE connect_client() {
+static HANDLE connect_client(DWORD access = GENERIC_WRITE) {
   for (int i = 0; i < 100; ++i) {
-    HANDLE h = CreateFileA(kDefaultPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE h = CreateFileA(kDefaultPipeName, access, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
       DWORD mode = PIPE_READMODE_MESSAGE;
       SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
@@ -141,6 +144,77 @@ static HANDLE connect_client() {
 static auto is_zero = [](const Frame& f) {
   return f.v[0] == 0.0f && f.v[1] == 0.0f && f.v[2] == 0.0f;
 };
+
+struct Reply {
+  bool ok = false;
+  std::uint8_t flags = 0;
+  std::uint8_t last_parse = 0;
+  std::uint32_t accepted = 0, rejected = 0, frames = 0;
+  float steering = 0.0f;
+};
+
+static Reply query(HANDLE pipe) {
+  Reply r;
+  const auto q = encode_status_query();
+  if (!write_raw(pipe, q.data(), static_cast<DWORD>(q.size()))) return r;
+  std::uint8_t m[64] = {};
+  DWORD got = 0;
+  if (!ReadFile(pipe, m, sizeof(m), &got, nullptr) || got != kStatusSize) return r;
+  r.ok = std::memcmp(m, "RPIA", 4) == 0;
+  r.flags = m[6];
+  r.last_parse = m[7];
+  std::memcpy(&r.accepted, m + 8, 4);
+  std::memcpy(&r.rejected, m + 12, 4);
+  std::memcpy(&r.frames, m + 16, 4);
+  std::memcpy(&r.steering, m + 20, 4);
+  return r;
+}
+
+// The status reply acknowledges commands and reports what the game was handed.
+static void check_status_reply() {
+  HANDLE pipe = connect_client(GENERIC_READ | GENERIC_WRITE);
+  CHECK(pipe != INVALID_HANDLE_VALUE);
+  if (pipe == INVALID_HANDLE_VALUE) return;
+
+  Reply r = query(pipe);
+  CHECK(r.ok && r.accepted == 0 && r.rejected == 0 && r.steering == 0.0f);
+  CHECK((r.flags & (kStatusArmed | kStatusSteeringActive)) == 0);
+
+  Command steer;
+  steer.enabled = true;
+  steer.steering = 0.2f;
+  steer.steering_enabled = true;
+  CHECK(hold_until(pipe, steer, [](const Frame& x) { return x.v[2] >= 0.19f; }));
+  r = query(pipe);
+  CHECK(r.ok && r.accepted > 0 && r.rejected == 0 && r.frames > 0 && r.steering >= 0.19f);
+  CHECK(r.flags == (kStatusGamePolling | kStatusArmed | kStatusSteeringActive));
+
+  // Queries are not heartbeats: they neither refresh the steering timeout nor arm anything.
+  for (int i = 0; i < 8; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    CHECK(query(pipe).ok);
+  }
+  CHECK(is_zero(run_frame()));
+
+  const std::uint8_t junk[5] = {1, 2, 3, 4, 5};
+  CHECK(write_raw(pipe, junk, sizeof(junk)));
+  r = query(pipe);
+  CHECK(r.ok && r.rejected == 1 && r.last_parse == static_cast<std::uint8_t>(ParseStatus::BadSize));
+
+  // A client that never reads its replies is dropped instead of stalling the plugin.
+  const auto q = encode_status_query();
+  for (int i = 0; i < 200; ++i) {
+    if (!write_raw(pipe, q.data(), static_cast<DWORD>(q.size()))) break;
+  }
+  CloseHandle(pipe);
+
+  pipe = connect_client(GENERIC_READ | GENERIC_WRITE);
+  CHECK(pipe != INVALID_HANDLE_VALUE);
+  if (pipe == INVALID_HANDLE_VALUE) return;
+  r = query(pipe);
+  CHECK(r.ok && r.accepted == 0 && r.rejected == 0);  // counters are per connection
+  CloseHandle(pipe);
+}
 
 static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game_id) {
   scs_input_init_params_v100_t params;
@@ -174,6 +248,11 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
     shutdown();
     return;
   }
+
+  CloseHandle(pipe);
+  check_status_reply();
+  pipe = connect_client();  // write-only clients keep working
+  CHECK(pipe != INVALID_HANDLE_VALUE);
 
   // Valid input reaches the callback.
   CHECK(send_cmd(pipe, {true, 0.5f, 0.0f}));
@@ -258,7 +337,31 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   shutdown();
 }
 
-int main() {
+// `--serve <seconds>`: runs the test plugin in a fake game at about 60 frames per second, so
+// that pipe clients such as the application's binding script can be tried without a game.
+static int serve(init_fn_t init, shutdown_fn_t shutdown, int seconds) {
+  scs_input_init_params_v100_t p;
+  std::memset(&p, 0, sizeof(p));
+  p.common.game_id = SCS_GAME_ID_ATS;
+  p.common.log = [](const scs_log_type_t, const scs_string_t text) {
+    std::printf("plugin log: %s\n", text);
+  };
+  p.register_device = fake_register;
+  if (init(SCS_INPUT_VERSION_1_00, &p) != SCS_RESULT_ok) return 1;
+  float peak[3] = {0.0f, 0.0f, 0.0f};
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  while (std::chrono::steady_clock::now() < end) {
+    const Frame f = run_frame();
+    for (int i = 0; i < 3; ++i) peak[i] = std::max(peak[i], std::fabs(f.v[i]));
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  shutdown();
+  std::printf("peak throttle %.3f brake %.3f steering %.3f\n", peak[0], peak[1], peak[2]);
+  return g_failures ? 1 : 0;
+}
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   HMODULE dll = LoadLibraryA(ROADPILOT_PLUGIN_PATH);
   CHECK(dll != nullptr);
   if (!dll) return 1;
@@ -266,6 +369,10 @@ int main() {
   auto shutdown = reinterpret_cast<shutdown_fn_t>(GetProcAddress(dll, "scs_input_shutdown"));
   CHECK(init && shutdown);
   if (!init || !shutdown) return 1;
+
+  if (argc == 3 && std::strcmp(argv[1], "--serve") == 0) {
+    return serve(init, shutdown, std::atoi(argv[2]));
+  }
 
   // Unsupported API version / game are refused.
   {

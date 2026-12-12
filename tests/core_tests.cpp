@@ -391,8 +391,40 @@ static void test_steering_safe_state_on_disarm_disconnect_invalid() {
   CHECK(s.poll(4000).steering == 0.0f);
 }
 
+static void test_status_query_and_reply() {
+  const auto q = encode_status_query();
+  CHECK(is_status_query(q.data(), q.size()));
+  CHECK(!is_status_query(q.data(), q.size() - 1));
+  auto bad = q;
+  bad[4] = 2;  // unknown query version
+  CHECK(!is_status_query(bad.data(), bad.size()));
+  bad = q;
+  bad[6] = 1;  // reserved
+  CHECK(!is_status_query(bad.data(), bad.size()));
+  // A query is not a command: the command parser rejects it.
+  Command c;
+  CHECK(parse_message(q.data(), q.size(), c) != ParseStatus::Ok);
+
+  Status s;
+  s.game_polling = true;
+  s.steering_active = true;
+  s.last_parse = ParseStatus::BadMagic;
+  s.accepted = 0x01020304u;
+  s.rejected = 2;
+  s.frames = 3;
+  s.steering = 0.5f;
+  const auto m = encode_status(s);
+  CHECK(std::memcmp(m.data(), "RPIA", 4) == 0 && m[4] == 1 && m[5] == 0);
+  CHECK(m[6] == (kStatusGamePolling | kStatusSteeringActive));
+  CHECK(m[7] == static_cast<std::uint8_t>(ParseStatus::BadMagic));
+  CHECK(m[8] == 4 && m[9] == 3 && m[10] == 2 && m[11] == 1 && m[12] == 2 && m[16] == 3);
+  const std::uint8_t half[4] = {0, 0, 0, 0x3F};
+  CHECK(std::memcmp(m.data() + 20, half, 4) == 0);
+}
+
 int main() {
   test_defaults();
+  test_status_query_and_reply();
   test_valid_message();
   test_wire_format();
   test_message_validation();

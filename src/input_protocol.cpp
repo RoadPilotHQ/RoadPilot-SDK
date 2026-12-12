@@ -35,7 +35,37 @@ void write_f32(std::uint8_t* p, float v) {
   write_u32(p, bits);
 }
 
+constexpr std::uint8_t kQuery[kQuerySize] = {'R', 'P', 'I', 'Q', 1, 0, 0, 0};
+
 }  // namespace
+
+bool is_status_query(const std::uint8_t* data, std::size_t size) {
+  return data != nullptr && size == kQuerySize && std::memcmp(data, kQuery, kQuerySize) == 0;
+}
+
+std::array<std::uint8_t, kQuerySize> encode_status_query() {
+  std::array<std::uint8_t, kQuerySize> m{};
+  std::memcpy(m.data(), kQuery, kQuerySize);
+  return m;
+}
+
+std::array<std::uint8_t, kStatusSize> encode_status(const Status& status) {
+  std::array<std::uint8_t, kStatusSize> m{};
+  std::memcpy(m.data(), "RPIA", 4);
+  m[4] = static_cast<std::uint8_t>(kStatusVersion & 0xFF);
+  m[5] = static_cast<std::uint8_t>(kStatusVersion >> 8);
+  m[6] = static_cast<std::uint8_t>((status.game_polling ? kStatusGamePolling : 0) |
+                                   (status.armed ? kStatusArmed : 0) |
+                                   (status.steering_active ? kStatusSteeringActive : 0));
+  m[7] = static_cast<std::uint8_t>(status.last_parse);
+  write_u32(m.data() + 8, status.accepted);
+  write_u32(m.data() + 12, status.rejected);
+  write_u32(m.data() + 16, status.frames);
+  write_f32(m.data() + 20, status.steering);
+  write_f32(m.data() + 24, status.throttle);
+  write_f32(m.data() + 28, status.brake);
+  return m;
+}
 
 const char* to_string(ParseStatus status) {
   switch (status) {

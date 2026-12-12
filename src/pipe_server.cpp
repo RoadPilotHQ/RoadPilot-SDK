@@ -7,6 +7,8 @@
 
 namespace roadpilot::input {
 
+constexpr DWORD kReplyTimeoutMs = 100;
+
 struct PipeServer::Impl {
   std::string name;
   MessageSink& sink;
@@ -20,6 +22,22 @@ struct PipeServer::Impl {
   bool wait(HANDLE event) {
     HANDLE handles[2] = {event, stop_event};
     return WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0;
+  }
+
+  // Sends one reply. A client that does not read its replies must not stall the pipe
+  // thread: the write is abandoned and the caller drops the connection.
+  bool send(HANDLE pipe, HANDLE io_event, const std::uint8_t* data, DWORD size) {
+    OVERLAPPED ov{};
+    ov.hEvent = io_event;
+    ResetEvent(io_event);
+    DWORD written = 0;
+    if (WriteFile(pipe, data, size, &written, &ov)) return written == size;
+    if (GetLastError() != ERROR_IO_PENDING) return false;
+    HANDLE handles[2] = {io_event, stop_event};
+    if (WaitForMultipleObjects(2, handles, FALSE, kReplyTimeoutMs) != WAIT_OBJECT_0) {
+      CancelIoEx(pipe, &ov);
+    }
+    return GetOverlappedResult(pipe, &ov, &written, TRUE) && written == size;
   }
 
   void serve(HANDLE pipe, HANDLE io_event) {
@@ -39,7 +57,9 @@ struct PipeServer::Impl {
       return;
     }
 
+    sink.on_connect();
     std::uint8_t buffer[64];
+    std::uint8_t reply[64];
     for (;;) {
       ov = OVERLAPPED{};
       ov.hEvent = io_event;
@@ -57,11 +77,12 @@ struct PipeServer::Impl {
         err = ok ? ERROR_SUCCESS : GetLastError();
       }
       if (err == ERROR_MORE_DATA) {
-        sink.on_message(buffer, sizeof(buffer) + 1);  // oversized -> invalid
+        sink.on_message(buffer, sizeof(buffer) + 1, reply, sizeof(reply));  // invalid
         break;                                        // drop the connection
       }
       if (err != ERROR_SUCCESS) break;  // broken pipe / failure
-      sink.on_message(buffer, got);
+      const std::size_t answer = sink.on_message(buffer, got, reply, sizeof(reply));
+      if (answer > 0 && !send(pipe, io_event, reply, static_cast<DWORD>(answer))) break;
     }
     sink.on_disconnect();
     DisconnectNamedPipe(pipe);
@@ -70,11 +91,11 @@ struct PipeServer::Impl {
   void run() {
     HANDLE io_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     while (running.load() && io_event) {
-      // Inbound only: the client writes, the plugin never writes back.
+      // Duplex only for status replies, which are sent solely in answer to a status query.
       HANDLE pipe = CreateNamedPipeA(
-          name.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+          name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
           PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-          0, 256, 0, nullptr);
+          256, 256, 0, nullptr);
       if (pipe == INVALID_HANDLE_VALUE) {
         if (WaitForSingleObject(stop_event, 500) == WAIT_OBJECT_0) break;
         continue;

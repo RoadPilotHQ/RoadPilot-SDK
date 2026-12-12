@@ -37,6 +37,33 @@ enum class ParseStatus {
 
 const char* to_string(ParseStatus status);
 
+// Status query and reply (docs/PROTOCOL.md, "Status query"). A query only reads: it never
+// arms, disarms or refreshes a timeout.
+constexpr std::size_t kQuerySize = 8;
+constexpr std::size_t kStatusSize = 32;
+constexpr std::uint16_t kStatusVersion = 1;
+constexpr std::uint8_t kStatusGamePolling = 0x01;
+constexpr std::uint8_t kStatusArmed = 0x02;
+constexpr std::uint8_t kStatusSteeringActive = 0x04;
+
+struct Status {
+  bool game_polling = false;  // the game asked the device for input recently
+  bool armed = false;         // the last frame was armed
+  bool steering_active = false;
+  ParseStatus last_parse = ParseStatus::Ok;  // result of the last command message
+  std::uint32_t accepted = 0;                // valid commands since this client connected
+  std::uint32_t rejected = 0;                // invalid messages since this client connected
+  std::uint32_t frames = 0;                  // game frames since the plugin started
+  float steering = 0.0f;                     // values handed to the game in the last frame
+  float throttle = 0.0f;
+  float brake = 0.0f;
+};
+
+// True only for an exact, well formed status query.
+bool is_status_query(const std::uint8_t* data, std::size_t size);
+std::array<std::uint8_t, kQuerySize> encode_status_query();
+std::array<std::uint8_t, kStatusSize> encode_status(const Status& status);
+
 // Validates and decodes one complete message (v1: 16 bytes, v2: 20 bytes). The version
 // field must match the size. On anything but Ok, `out` is left in the safe default
 // (disabled, all values 0, steering disabled).
