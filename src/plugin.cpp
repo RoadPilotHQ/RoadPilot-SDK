@@ -1,9 +1,10 @@
 // SCS Input API glue (SDK 1.16, input API 1.00). Only translates between the SDK
 // callbacks and InputState; all decisions live in InputState.
 //
-// The device is "semantical": each input feeds the game mix of the same name, so the game
-// activates it without the player selecting a controller or binding axes. A "generic" device
-// is only activated once it is chosen in the controls options, and stays unpolled otherwise.
+// The device is "generic": the player selects it as a controller and binds its axes, and the
+// game then reads each value as an axis position, like a wheel. A "semantical" device needs no
+// setup, but ATS treated its steering as a turn command: the wheel kept turning while the value
+// was not zero and stayed where it was at zero, so it could not be centred.
 #include <windows.h>
 
 #include <atomic>
@@ -168,7 +169,8 @@ SCSAPI_RESULT input_event_callback(scs_input_event_t* const event_info, const sc
     case kThrottleIndex: value = p.frame.throttle; break;
     case kBrakeIndex: value = p.frame.brake; break;
     // The protocol's steering is positive to the left, like the game's steering telemetry.
-    // The game's "steering" mix subtracts semantical.steering, so it is negated here.
+    // A joystick axis is positive to the right (the game's "steering" mix subtracts it), so it
+    // is negated here.
     case kSteeringIndex: value = 0.0f - p.frame.steering; break;
   }
   event_info->value_float.value = value;
@@ -192,17 +194,16 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
   g_plugin->log = p->common.log;
   g_plugin->message("[roadpilot-input] plugin loaded");
 
-  // The names are the game's mix names (controls.sii: semantical.<name>).
   static const scs_input_device_input_t inputs[kInputCount] = {
-      {"aforward", "Throttle", SCS_VALUE_TYPE_float},
-      {"abackward", "Brake", SCS_VALUE_TYPE_float},
+      {"throttle", "Throttle", SCS_VALUE_TYPE_float},
+      {"brake", "Brake", SCS_VALUE_TYPE_float},
       {"steering", "Steering", SCS_VALUE_TYPE_float},
   };
   scs_input_device_t device;
   std::memset(&device, 0, sizeof(device));
   device.name = "roadpilot_input";
   device.display_name = "RoadPilot Input";
-  device.type = SCS_INPUT_DEVICE_TYPE_semantical;
+  device.type = SCS_INPUT_DEVICE_TYPE_generic;
   device.input_count = kInputCount;
   device.inputs = inputs;
   device.callback_context = g_plugin.get();
@@ -214,7 +215,7 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
     g_plugin.reset();
     return SCS_RESULT_generic_error;
   }
-  g_plugin->message("[roadpilot-input] semantical device registered");
+  g_plugin->message("[roadpilot-input] generic device registered");
 
   g_plugin->pipe = std::make_unique<PipeServer>(kDefaultPipeName, *g_plugin);
   if (!g_plugin->pipe->start()) {

@@ -72,7 +72,7 @@ static Frame run_frame(bool first_after_activation = false) {
     if (r == SCS_RESULT_not_found) return f;
     CHECK(r == SCS_RESULT_ok);
     CHECK(ev.input_index < 3);
-    // The game's semantical steering is positive to the right; negated back here so that the
+    // The game's steering axis is positive to the right; negated back here so that the
     // checks read in protocol sign (positive = left). check_game_side() tests the raw value.
     if (ev.input_index == 2) f.v[2] = 0.0f - ev.value_float.value;
     else if (ev.input_index < 3) f.v[ev.input_index] = ev.value_float.value;
@@ -254,7 +254,7 @@ static void check_game_side() {
   CloseHandle(pipe);
   CHECK(wait_for(is_zero));
 
-  const char* const stages[] = {"plugin loaded", "device registered", "ready, waiting",
+  const char* const stages[] = {"plugin loaded", "generic device registered", "ready, waiting",
                                 "device activated", "polling callback invoked",
                                 "steering value 0."};
   std::size_t previous = 0;
@@ -327,8 +327,8 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   g_log.clear();
   CHECK(init(SCS_INPUT_VERSION_1_00, &params) == SCS_RESULT_ok);
   CHECK(g_register_calls == 1);
-  // Semantical: active without controller selection or axis binding.
-  CHECK(g_device.type == SCS_INPUT_DEVICE_TYPE_semantical);
+  // Generic: a controller with axes that the player binds, read as positions.
+  CHECK(g_device.type == SCS_INPUT_DEVICE_TYPE_generic);
   CHECK(std::strcmp(g_device.name, "roadpilot_input") == 0);
   CHECK(g_device.input_active_callback != nullptr);
   CHECK(g_device.input_count == 3);
@@ -336,8 +336,8 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   CHECK(g_inputs[0].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[1].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[2].value_type == SCS_VALUE_TYPE_float);
-  CHECK(std::strcmp(g_inputs[0].name, "aforward") == 0);
-  CHECK(std::strcmp(g_inputs[1].name, "abackward") == 0);
+  CHECK(std::strcmp(g_inputs[0].name, "throttle") == 0);
+  CHECK(std::strcmp(g_inputs[1].name, "brake") == 0);
   CHECK(std::strcmp(g_inputs[2].name, "steering") == 0);
 
   // Startup state, no client yet: activated like the game does it, then safe zeros.

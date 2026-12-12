@@ -113,27 +113,24 @@ requirement for it.
 
 ### Game side
 
-The plugin registers `roadpilot_input` as a **semantical** input device with the inputs
-`aforward` (throttle), `abackward` (brake) and `steering`. Each feeds the game mix of the same
-name, which in `controls.sii` reads `... semantical.<name>?0`. The game therefore polls the
-device without it being selected as a controller and without any axis binding. (A *generic*
-device, as used before, is only polled after the player selects it in the controls options.)
+The plugin registers `roadpilot_input` as a **generic** input device with the float inputs
+`throttle`, `brake` and `steering`. The game polls it only after the player has selected
+_RoadPilot Input_ as a controller in the controls options, and an input moves the truck only
+after it has been bound there.
 
-- The protocol's steering is **positive to the left**. The game's `steering` mix subtracts
-  `semantical.steering`, so the plugin negates the value. This follows from the mix expression
-  and has **not been confirmed in game**.
-- There is no opt-in in the game: once the plugin is loaded, an armed pipe client moves the
-  truck. The safeguards are the ones in this document (disarmed by default, both flags,
-  timeouts, rate limit, disarm on disconnect). Remove the DLL to take that ability away.
-- Profiles that selected the earlier generic device as a controller should be set back to
-  their own input type.
+- The protocol's steering is **positive to the left**. A joystick steering axis is positive to
+  the right, so the plugin negates the value.
+- Zero is intended to be the centre of the axis. **This has not been verified in game yet.**
+- A *semantical* device (no setup needed) was tried and rejected: in ATS a non-zero steering
+  value kept turning the wheel and zero left it where it was.
 
 ### Manual control and emergency override
 
 The plugin cannot read the player's own inputs and cannot tell whether the player is steering.
-The game's mix expressions **add** the semantical values to the keyboard, wheel and pedal terms,
-so a neutral 0 adds nothing, but steering against an armed RoadPilot does not cancel it. Ways to
-take control: disarm in the client (kill switch), close the pipe client, remove the plugin.
+A bound steering axis takes the place of the wheel's axis; the game's mix expression adds the
+keyboard to it, so steering against an armed RoadPilot does not cancel it. Ways to take control:
+disarm in the client (kill switch), unbind the RoadPilot axis, close the pipe client, remove the
+plugin.
 Treat any in-game behaviour as unverified until it has been tested.
 
 ## Status query
@@ -172,7 +169,7 @@ Reply (32 bytes, little endian):
 
 ## Diagnostics in the game log
 
-The plugin writes `[roadpilot-input]` lines, in lifecycle order: plugin loaded, semantical
+The plugin writes `[roadpilot-input]` lines, in lifecycle order: plugin loaded, generic
 device registered, ready, device activated (or deactivated), input polling callback invoked,
 client connected or disconnected, first valid command, first invalid message of a connection,
 and the first non-zero steering value supplied to the game. The game's own
