@@ -111,15 +111,30 @@ The plugin cannot detect a stalled client except by the timeout, so the client m
 At the time of writing no RoadPilot component implements this sender; this document is the
 requirement for it.
 
+### Game side
+
+The plugin registers `roadpilot_input` as a **semantical** input device with the inputs
+`aforward` (throttle), `abackward` (brake) and `steering`. Each feeds the game mix of the same
+name, which in `controls.sii` reads `... semantical.<name>?0`. The game therefore polls the
+device without it being selected as a controller and without any axis binding. (A *generic*
+device, as used before, is only polled after the player selects it in the controls options.)
+
+- The protocol's steering is **positive to the left**. The game's `steering` mix subtracts
+  `semantical.steering`, so the plugin negates the value. This follows from the mix expression
+  and has **not been confirmed in game**.
+- There is no opt-in in the game: once the plugin is loaded, an armed pipe client moves the
+  truck. The safeguards are the ones in this document (disarmed by default, both flags,
+  timeouts, rate limit, disarm on disconnect). Remove the DLL to take that ability away.
+- Profiles that selected the earlier generic device as a controller should be set back to
+  their own input type.
+
 ### Manual control and emergency override
 
 The plugin cannot read the player's own inputs and cannot tell whether the player is steering.
-Manual control is **not guaranteed** while the RoadPilot steering axis is bound: how the game
-combines several devices bound to the same function (sum, maximum, last writer) is
-**unverified**, and a bound axis that reports 0 may still compete with manual steering. Ways to
-take control that do not depend on that interaction: disarm in the client (kill switch),
-unbind the RoadPilot axis, close the pipe client, remove the plugin. Treat any in-game
-behaviour as unverified until it has been tested.
+The game's mix expressions **add** the semantical values to the keyboard, wheel and pedal terms,
+so a neutral 0 adds nothing, but steering against an armed RoadPilot does not cancel it. Ways to
+take control: disarm in the client (kill switch), close the pipe client, remove the plugin.
+Treat any in-game behaviour as unverified until it has been tested.
 
 ## Status query
 
@@ -149,16 +164,18 @@ Reply (32 bytes, little endian):
   stale when bit 0 is clear.
 - Read each reply before sending the next query. A client that lets replies pile up is
   disconnected (which disarms).
-- The reply proves delivery to the game's Input API, **not** that the truck reacts: that
-  also needs the axis to be bound in the game's controls options.
+- The reply proves delivery to the game's Input API, **not** that the truck reacts: check
+  that in the game or through telemetry. `steering` is reported in protocol sign.
 - A plugin built before this section existed creates the pipe inbound only, so opening it
   for reading fails with access denied. Open it write-only then, and do not send queries
   to it (it would treat one as an invalid message and disarm).
 
 ## Diagnostics in the game log
 
-The plugin writes `[roadpilot-input]` lines for: ready, device activated or deactivated,
-the game polling the device, client connected or disconnected, the first valid command,
-the first invalid message of a connection and the first non-zero steering handed to the
-game. All lines are written from the game thread, so they appear only while the game is
-polling the device.
+The plugin writes `[roadpilot-input]` lines, in lifecycle order: plugin loaded, semantical
+device registered, ready, device activated (or deactivated), input polling callback invoked,
+client connected or disconnected, first valid command, first invalid message of a connection,
+and the first non-zero steering value supplied to the game. The game's own
+`[sdk] Initializing device` line comes between registration and activation. All lines are
+written from the game thread; those about the pipe appear only while the game polls. The game
+buffers its log, so the last lines may show up late.

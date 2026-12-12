@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 
 #include "amtrucks/scssdk_ats.h"
@@ -45,7 +46,12 @@ static SCSAPI_RESULT fake_register(const scs_input_device_t* const info) {
   g_device.inputs = g_inputs;
   return SCS_RESULT_ok;
 }
-static SCSAPI_VOID fake_log(const scs_log_type_t, const scs_string_t) {}
+static std::string g_log;
+static SCSAPI_VOID fake_log(const scs_log_type_t, const scs_string_t text) {
+  g_log += text;
+  g_log += '\n';
+}
+static std::size_t logged(const char* text) { return g_log.find(text); }
 
 struct Frame {
   float v[3];
@@ -66,7 +72,10 @@ static Frame run_frame(bool first_after_activation = false) {
     if (r == SCS_RESULT_not_found) return f;
     CHECK(r == SCS_RESULT_ok);
     CHECK(ev.input_index < 3);
-    if (ev.input_index < 3) f.v[ev.input_index] = ev.value_float.value;
+    // The game's semantical steering is positive to the right; negated back here so that the
+    // checks read in protocol sign (positive = left). check_game_side() tests the raw value.
+    if (ev.input_index == 2) f.v[2] = 0.0f - ev.value_float.value;
+    else if (ev.input_index < 3) f.v[ev.input_index] = ev.value_float.value;
     ++f.events;
   }
   CHECK(false);  // callback never returned not_found
@@ -216,6 +225,46 @@ static void check_status_reply() {
   CloseHandle(pipe);
 }
 
+// The value the game actually receives, without the helper's sign correction.
+static float raw_steering() {
+  float value = -2.0f;
+  scs_u32_t flags = SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame;
+  scs_input_event_t ev;
+  std::memset(&ev, 0, sizeof(ev));
+  while (g_device.input_event_callback(&ev, flags, g_device.callback_context) == SCS_RESULT_ok) {
+    if (ev.input_index == 2) value = ev.value_float.value;
+    flags = 0;
+  }
+  return value;
+}
+
+// Activation, polling and the steering sign as the game sees them, with every stage logged
+// in order.
+static void check_game_side() {
+  HANDLE pipe = connect_client();
+  CHECK(pipe != INVALID_HANDLE_VALUE);
+  if (pipe == INVALID_HANDLE_VALUE) return;
+  Command left;
+  left.enabled = true;
+  left.steering = 0.2f;
+  left.steering_enabled = true;
+  CHECK(hold_until(pipe, left, [](const Frame& x) { return x.v[2] >= 0.19f; }));
+  CHECK(send_cmd_v2(pipe, left));
+  CHECK(raw_steering() <= -0.19f);  // left in the protocol is negative for the game
+  CloseHandle(pipe);
+  CHECK(wait_for(is_zero));
+
+  const char* const stages[] = {"plugin loaded", "device registered", "ready, waiting",
+                                "device activated", "polling callback invoked",
+                                "steering value 0."};
+  std::size_t previous = 0;
+  for (const char* stage : stages) {
+    const std::size_t at = logged(stage);
+    CHECK(at != std::string::npos && at >= previous);
+    if (at != std::string::npos) previous = at;
+  }
+}
+
 static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game_id) {
   scs_input_init_params_v100_t params;
   std::memset(&params, 0, sizeof(params));
@@ -226,19 +275,24 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   params.register_device = fake_register;
 
   g_register_calls = 0;
+  g_log.clear();
   CHECK(init(SCS_INPUT_VERSION_1_00, &params) == SCS_RESULT_ok);
   CHECK(g_register_calls == 1);
-  CHECK(g_device.type == SCS_INPUT_DEVICE_TYPE_generic);
+  // Semantical: active without controller selection or axis binding.
+  CHECK(g_device.type == SCS_INPUT_DEVICE_TYPE_semantical);
+  CHECK(std::strcmp(g_device.name, "roadpilot_input") == 0);
+  CHECK(g_device.input_active_callback != nullptr);
   CHECK(g_device.input_count == 3);
   CHECK(g_device.input_event_callback != nullptr);
   CHECK(g_inputs[0].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[1].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[2].value_type == SCS_VALUE_TYPE_float);
-  CHECK(std::strcmp(g_inputs[0].name, "throttle") == 0);
-  CHECK(std::strcmp(g_inputs[1].name, "brake") == 0);
+  CHECK(std::strcmp(g_inputs[0].name, "aforward") == 0);
+  CHECK(std::strcmp(g_inputs[1].name, "abackward") == 0);
   CHECK(std::strcmp(g_inputs[2].name, "steering") == 0);
 
-  // Startup state, no client yet: safe zeros, both axes reported.
+  // Startup state, no client yet: activated like the game does it, then safe zeros.
+  g_device.input_active_callback(1, g_device.callback_context);
   Frame f = run_frame(true);
   CHECK(f.events == 3 && is_zero(f));
 
@@ -250,6 +304,7 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   }
 
   CloseHandle(pipe);
+  check_game_side();
   check_status_reply();
   pipe = connect_client();  // write-only clients keep working
   CHECK(pipe != INVALID_HANDLE_VALUE);
