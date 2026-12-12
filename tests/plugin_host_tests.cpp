@@ -404,14 +404,19 @@ static int serve(init_fn_t init, shutdown_fn_t shutdown, int seconds) {
   p.register_device = fake_register;
   if (init(SCS_INPUT_VERSION_1_00, &p) != SCS_RESULT_ok) return 1;
   float peak[3] = {0.0f, 0.0f, 0.0f};
+  float right = 0.0f, left = 0.0f;  // steering extremes in protocol sign
   const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
   while (std::chrono::steady_clock::now() < end) {
     const Frame f = run_frame();
     for (int i = 0; i < 3; ++i) peak[i] = std::max(peak[i], std::fabs(f.v[i]));
+    right = std::min(right, f.v[2]);
+    left = std::max(left, f.v[2]);
     std::this_thread::sleep_for(std::chrono::milliseconds(16));
   }
   shutdown();
   std::printf("peak throttle %.3f brake %.3f steering %.3f\n", peak[0], peak[1], peak[2]);
+  // What the game itself receives is the negation (see plugin.cpp).
+  std::printf("steering handed to the game: min %.3f max %.3f\n", 0.0f - left, 0.0f - right);
   return g_failures ? 1 : 0;
 }
 
