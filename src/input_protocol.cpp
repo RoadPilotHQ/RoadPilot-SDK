@@ -1,5 +1,7 @@
 #include "input_protocol.hpp"
 
+#include <algorithm>
+
 #include <cmath>
 #include <cstring>
 
@@ -128,6 +130,17 @@ std::array<std::uint8_t, kMessageSizeV2> encode_message_v2(const Command& comman
   write_f32(m.data() + 12, command.brake);
   write_f32(m.data() + 16, command.steering);
   return m;
+}
+
+bool accept_version(const std::uint8_t* data, std::size_t size, bool semantical,
+                    std::array<std::uint8_t, kMessageSizeV2>& out) {
+  if (!semantical || size != kMessageSizeV2 || data[4] != kProtocolVersionSemantic ||
+      data[5] != 0) {
+    return false;
+  }
+  std::copy(data, data + size, out.begin());
+  out[4] = static_cast<std::uint8_t>(kProtocolVersionV2);
+  return true;
 }
 
 }  // namespace roadpilot::input

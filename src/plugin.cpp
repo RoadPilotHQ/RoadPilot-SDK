@@ -1,3 +1,6 @@
+// Built twice (CMakeLists.txt): as the generic device, and with ROADPILOT_SEMANTIC as a
+// semantical one. State, safety rules, timeouts and pipe handling are the same code.
+//
 // SCS Input API glue (SDK 1.16, input API 1.00). Only translates between the SDK
 // callbacks and InputState; all decisions live in InputState.
 //
@@ -25,6 +28,21 @@
 namespace {
 
 using namespace roadpilot::input;
+
+#ifdef ROADPILOT_SEMANTIC
+constexpr bool kSemantical = true;
+// A semantical input feeds the game mix of the same name (controls.sii: semantical.<name>).
+constexpr const char* kThrottleName = "aforward";
+constexpr const char* kBrakeName = "abackward";
+constexpr const char* kDeviceName = "roadpilot_semantic";
+constexpr const char* kRegistered = "[roadpilot-input] semantical device registered";
+#else
+constexpr bool kSemantical = false;
+constexpr const char* kThrottleName = "throttle";
+constexpr const char* kBrakeName = "brake";
+constexpr const char* kDeviceName = "roadpilot_input";
+constexpr const char* kRegistered = "[roadpilot-input] generic device registered";
+#endif
 
 constexpr scs_u32_t kThrottleIndex = 0;
 constexpr scs_u32_t kBrakeIndex = 1;
@@ -82,7 +100,21 @@ struct Plugin final : MessageSink {
       std::memcpy(reply, encoded.data(), encoded.size());
       return encoded.size();
     }
-    const ParseStatus parsed = state.handle_message(data, size, now_ms());
+    ParseStatus parsed;
+    if (kSemantical) {
+      std::array<std::uint8_t, kMessageSizeV2> message{};
+      if (accept_version(data, size, true, message)) {
+        parsed = state.handle_message(message.data(), message.size(), now_ms());
+      } else {
+        state.disarm();
+        // Report what is wrong with it; a well-formed generic message is the wrong version.
+        Command ignored;
+        parsed = parse_message(data, size, ignored);
+        if (parsed == ParseStatus::Ok) parsed = ParseStatus::BadVersion;
+      }
+    } else {
+      parsed = state.handle_message(data, size, now_ms());
+    }
     std::lock_guard<std::mutex> lock(status_mutex);
     status.last_parse = parsed;
     if (parsed == ParseStatus::Ok) {
@@ -195,15 +227,16 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
   g_plugin->message("[roadpilot-input] plugin loaded");
 
   static const scs_input_device_input_t inputs[kInputCount] = {
-      {"throttle", "Throttle", SCS_VALUE_TYPE_float},
-      {"brake", "Brake", SCS_VALUE_TYPE_float},
+      {kThrottleName, "Throttle", SCS_VALUE_TYPE_float},
+      {kBrakeName, "Brake", SCS_VALUE_TYPE_float},
       {"steering", "Steering", SCS_VALUE_TYPE_float},
   };
   scs_input_device_t device;
   std::memset(&device, 0, sizeof(device));
-  device.name = "roadpilot_input";
+  device.name = kDeviceName;
   device.display_name = "RoadPilot Input";
-  device.type = SCS_INPUT_DEVICE_TYPE_generic;
+  device.type =
+      kSemantical ? SCS_INPUT_DEVICE_TYPE_semantical : SCS_INPUT_DEVICE_TYPE_generic;
   device.input_count = kInputCount;
   device.inputs = inputs;
   device.callback_context = g_plugin.get();
@@ -215,7 +248,7 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
     g_plugin.reset();
     return SCS_RESULT_generic_error;
   }
-  g_plugin->message("[roadpilot-input] generic device registered");
+  g_plugin->message(kRegistered);
 
   g_plugin->pipe = std::make_unique<PipeServer>(kDefaultPipeName, *g_plugin);
   if (!g_plugin->pipe->start()) {

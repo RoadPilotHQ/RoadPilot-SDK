@@ -1,10 +1,11 @@
-# RoadPilot Input pipe protocol, versions 1 and 2
+# RoadPilot Input pipe protocol, versions 1 to 3
 
 Transport: Windows named pipe `\\.\pipe\roadpilot-input-v1`, created by the plugin
 (duplex, message mode, one client at a time, remote clients rejected). A client
 opens it for writing and sends **one message per write**. The plugin writes only
 in answer to a [status query](#status-query); a write-only client never receives
-anything.
+anything. Versions 1 and 2 belong to the generic plugin `roadpilot-input.dll`; the semantical
+plugin has its own pipe and takes [version 3](#version-3-semantical-device) only.
 
 ## Message (16 bytes, little endian)
 
@@ -108,9 +109,6 @@ The plugin cannot detect a stalled client except by the timeout, so the client m
   plugin only knows about the pipe, the game's device activation and the timeouts; it does not
   know the game is paused.
 
-At the time of writing no RoadPilot component implements this sender; this document is the
-requirement for it.
-
 ### Game side
 
 The plugin registers `roadpilot_input` as a **generic** input device with the float inputs
@@ -121,8 +119,7 @@ after it has been bound there.
 - The protocol's steering is **positive to the left**. A joystick steering axis is positive to
   the right, so the plugin negates the value.
 - Zero is intended to be the centre of the axis. **This has not been verified in game yet.**
-- A *semantical* device (no setup needed) was tried and rejected: in ATS a non-zero steering
-  value kept turning the wheel and zero left it where it was.
+- A semantical device needs no setup, but reads the steering value differently: see below.
 
 ### Manual control and emergency override
 
@@ -132,6 +129,21 @@ keyboard to it, so steering against an armed RoadPilot does not cancel it. Ways 
 disarm in the client (kill switch), unbind the RoadPilot axis, close the pipe client, remove the
 plugin.
 Treat any in-game behaviour as unverified until it has been tested.
+
+## Version 3: semantical device
+
+`roadpilot-input-semantic.dll`, pipe `\\.\pipe\roadpilot-input-v3`
+([semantic-input.md](input/semantic-input.md)). The message has the version 2 layout with
+`version = 3`. All rules above apply unchanged, with one difference in meaning:
+
+- `steering` is **not a wheel position**. It makes the wheel turn (positive = left) and 0 leaves
+  the wheel where it is. How fast a value turns it is not measured yet; the client has to
+  regulate the measured wheel angle.
+- `throttle` and `brake` feed the mixes `aforward` and `abackward`.
+
+The semantical plugin rejects versions 1 and 2, the generic plugin rejects version 3, so a
+client and a plugin that mean different things by `steering` cannot work together. The status
+query is the same.
 
 ## Status query
 
@@ -169,8 +181,8 @@ Reply (32 bytes, little endian):
 
 ## Diagnostics in the game log
 
-The plugin writes `[roadpilot-input]` lines, in lifecycle order: plugin loaded, generic
-device registered, ready, device activated (or deactivated), input polling callback invoked,
+Both plugins write `[roadpilot-input]` lines, in lifecycle order: plugin loaded, generic (or
+semantical) device registered, ready, device activated (or deactivated), input polling callback invoked,
 client connected or disconnected, first valid command, first invalid message of a connection,
 and the first non-zero steering value supplied to the game. The game's own
 `[sdk] Initializing device` line comes between registration and activation. All lines are

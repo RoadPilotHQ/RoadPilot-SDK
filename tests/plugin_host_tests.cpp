@@ -20,8 +20,15 @@
 
 using namespace roadpilot::input;
 
-// The test build's pipe: never the one a running game owns.
+// The test build's pipe: never the one a running game owns. Built a second time with
+// ROADPILOT_SEMANTIC for the semantical variant, which takes protocol version 3 only.
+#ifdef ROADPILOT_SEMANTIC
+static const char* const kDefaultPipeName = "\\\\.\\pipe\\roadpilot-input-test-v3";
+static const bool kSemantical = true;
+#else
 static const char* const kDefaultPipeName = "\\\\.\\pipe\\roadpilot-input-test";
+static const bool kSemantical = false;
+#endif
 typedef SCSAPI_RESULT_FPTR(init_fn_t)(const scs_u32_t, const scs_input_init_params_t* const);
 typedef SCSAPI_VOID_FPTR(shutdown_fn_t)(void);
 
@@ -108,12 +115,20 @@ static bool write_raw(HANDLE pipe, const void* data, DWORD size) {
   DWORD written = 0;
   return WriteFile(pipe, data, size, &written, nullptr) && written == size;
 }
-static bool send_cmd(HANDLE pipe, const Command& c) {
-  const auto m = encode_message(c);
+static bool send_cmd_v2(HANDLE pipe, const Command& c) {
+  auto m = encode_message_v2(c);
+  if (kSemantical) m[4] = static_cast<std::uint8_t>(kProtocolVersionSemantic);
   return write_raw(pipe, m.data(), static_cast<DWORD>(m.size()));
 }
-static bool send_cmd_v2(HANDLE pipe, const Command& c) {
-  const auto m = encode_message_v2(c);
+// A client that cannot steer: version 1, or its like for the semantical variant.
+static bool send_cmd(HANDLE pipe, const Command& c) {
+  if (kSemantical) {
+    Command pedals = c;
+    pedals.steering_enabled = false;
+    pedals.steering = 0.0f;
+    return send_cmd_v2(pipe, pedals);
+  }
+  const auto m = encode_message(c);
   return write_raw(pipe, m.data(), static_cast<DWORD>(m.size()));
 }
 
@@ -254,7 +269,10 @@ static void check_game_side() {
   CloseHandle(pipe);
   CHECK(wait_for(is_zero));
 
-  const char* const stages[] = {"plugin loaded", "generic device registered", "ready, waiting",
+  const char* const stages[] = {"plugin loaded",
+                                kSemantical ? "semantical device registered"
+                                            : "generic device registered",
+                                "ready, waiting",
                                 "device activated", "polling callback invoked",
                                 "steering value 0."};
   std::size_t previous = 0;
@@ -314,6 +332,68 @@ static void check_neutral() {
   CHECK(wait_for(is_zero));
 }
 
+// Neither variant takes the other's steering: it means something else.
+static void check_other_version() {
+  HANDLE pipe = connect_client();
+  CHECK(pipe != INVALID_HANDLE_VALUE);
+  if (pipe == INVALID_HANDLE_VALUE) return;
+  Command c;
+  c.enabled = true;
+  c.throttle = 0.3f;
+  c.steering = 0.2f;
+  c.steering_enabled = true;
+  auto m = encode_message_v2(c);
+  m[4] = static_cast<std::uint8_t>(kSemantical ? kProtocolVersionV2 : kProtocolVersionSemantic);
+  for (int i = 0; i < 10; ++i) {
+    CHECK(write_raw(pipe, m.data(), static_cast<DWORD>(m.size())));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(is_zero(run_frame()));
+  }
+  CloseHandle(pipe);
+}
+
+#ifdef ROADPILOT_SEMANTIC
+// Runs the measuring tool against the plugin while the fake game polls; returns its exit code
+// and the extremes of what the game was handed, in protocol sign.
+static DWORD run_tool(const char* arguments, float (&low)[3], float (&high)[3]) {
+  std::string line = std::string("\"") + ROADPILOT_MEASURE_PATH + "\" " + arguments;
+  STARTUPINFOA startup = {};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process = {};
+  if (!CreateProcessA(nullptr, &line[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup,
+                      &process)) {
+    return 99;
+  }
+  while (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) {
+    const Frame f = run_frame();
+    CHECK(in_range(f));
+    for (int i = 0; i < 3; ++i) {
+      low[i] = std::min(low[i], f.v[i]);
+      high[i] = std::max(high[i], f.v[i]);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  DWORD exit = 99;
+  GetExitCodeProcess(process.hProcess, &exit);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return exit;
+}
+
+static void check_measure_tool() {
+  float low[3] = {0, 0, 0}, high[3] = {0, 0, 0};
+  CHECK(run_tool("pedals 0 0.02", low, high) == 0);
+  CHECK(high[0] == 0.3f && high[1] == 0.6f && low[2] == 0.0f && high[2] == 0.0f);
+  CHECK(is_zero(run_frame()));
+  float s_low[3] = {0, 0, 0}, s_high[3] = {0, 0, 0};
+  CHECK(run_tool("steering 0 0.2", s_low, s_high) == 0);
+  CHECK(s_high[0] == 0.0f && s_high[1] == 0.0f && s_low[2] < 0.0f && s_high[2] > 0.0f);
+  CHECK(s_low[2] >= -0.4f && s_high[2] <= 0.4f);
+  CHECK(run_tool("nonsense", s_low, s_high) == 2);
+  CHECK(is_zero(run_frame()));
+}
+#endif
+
 static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game_id) {
   scs_input_init_params_v100_t params;
   std::memset(&params, 0, sizeof(params));
@@ -327,17 +407,18 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   g_log.clear();
   CHECK(init(SCS_INPUT_VERSION_1_00, &params) == SCS_RESULT_ok);
   CHECK(g_register_calls == 1);
-  // Generic: a controller with axes that the player binds, read as positions.
-  CHECK(g_device.type == SCS_INPUT_DEVICE_TYPE_generic);
-  CHECK(std::strcmp(g_device.name, "roadpilot_input") == 0);
+  // Generic: a controller with axes that the player binds. Semantical: named like game mixes.
+  CHECK(g_device.type == (kSemantical ? SCS_INPUT_DEVICE_TYPE_semantical
+                                      : SCS_INPUT_DEVICE_TYPE_generic));
+  CHECK(std::strcmp(g_device.name, kSemantical ? "roadpilot_semantic" : "roadpilot_input") == 0);
   CHECK(g_device.input_active_callback != nullptr);
   CHECK(g_device.input_count == 3);
   CHECK(g_device.input_event_callback != nullptr);
   CHECK(g_inputs[0].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[1].value_type == SCS_VALUE_TYPE_float);
   CHECK(g_inputs[2].value_type == SCS_VALUE_TYPE_float);
-  CHECK(std::strcmp(g_inputs[0].name, "throttle") == 0);
-  CHECK(std::strcmp(g_inputs[1].name, "brake") == 0);
+  CHECK(std::strcmp(g_inputs[0].name, kSemantical ? "aforward" : "throttle") == 0);
+  CHECK(std::strcmp(g_inputs[1].name, kSemantical ? "abackward" : "brake") == 0);
   CHECK(std::strcmp(g_inputs[2].name, "steering") == 0);
 
   // Startup state, no client yet: activated like the game does it, then safe zeros.
@@ -353,6 +434,10 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   }
 
   CloseHandle(pipe);
+  check_other_version();
+#ifdef ROADPILOT_SEMANTIC
+  check_measure_tool();
+#endif
   check_game_side();
   check_neutral();
   check_status_reply();

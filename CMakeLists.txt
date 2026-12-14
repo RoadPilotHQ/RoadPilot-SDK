@@ -55,6 +55,27 @@ if(ROADPILOT_BUILD_PLUGIN)
   if(MSVC)
     target_compile_options(roadpilot_input_plugin PRIVATE /W4 /permissive- /utf-8)
   endif()
+
+  # The semantical variant: its own DLL and pipe, needing no setup in the game.
+  set(_semantic_pipe ROADPILOT_PIPE_NAME="\\\\\\\\.\\\\pipe\\\\roadpilot-input-v3")
+  add_library(roadpilot_input_semantic SHARED src/plugin.cpp src/pipe_server.cpp src/roadpilot_input_semantic.def)
+  target_include_directories(roadpilot_input_semantic PRIVATE ${_scs_includes})
+  target_compile_definitions(roadpilot_input_semantic PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+    ROADPILOT_SEMANTIC ${_semantic_pipe})
+  target_link_libraries(roadpilot_input_semantic PRIVATE roadpilot_input_core)
+  set_target_properties(roadpilot_input_semantic PROPERTIES OUTPUT_NAME "roadpilot-input-semantic")
+  if(MSVC)
+    target_compile_options(roadpilot_input_semantic PRIVATE /W4 /permissive- /utf-8)
+  endif()
+
+  # Sends fixed test sequences to the semantical plugin, to measure what the game makes of them.
+  add_executable(roadpilot-input-measure tools/measure.cpp)
+  target_compile_definitions(roadpilot-input-measure PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX ${_semantic_pipe})
+  target_include_directories(roadpilot-input-measure PRIVATE src)
+  target_link_libraries(roadpilot-input-measure PRIVATE roadpilot_input_core)
+  if(MSVC)
+    target_compile_options(roadpilot-input-measure PRIVATE /W4 /permissive- /utf-8)
+  endif()
 endif()
 
 if(ROADPILOT_BUILD_TESTS)
@@ -92,5 +113,35 @@ if(ROADPILOT_BUILD_TESTS)
     add_dependencies(roadpilot_plugin_host_tests roadpilot_input_plugin_test)
     add_test(NAME plugin_host_tests COMMAND roadpilot_plugin_host_tests)
     set_tests_properties(plugin_host_tests PROPERTIES TIMEOUT 60)
+
+    # The same checks against the semantical variant, and the measuring tool against it.
+    set(_semantic_test_pipe ROADPILOT_PIPE_NAME="\\\\\\\\.\\\\pipe\\\\roadpilot-input-test-v3")
+    add_library(roadpilot_input_semantic_test SHARED src/plugin.cpp src/pipe_server.cpp src/roadpilot_input_semantic.def)
+    target_include_directories(roadpilot_input_semantic_test PRIVATE ${_scs_includes})
+    target_compile_definitions(roadpilot_input_semantic_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+      ROADPILOT_SEMANTIC ${_semantic_test_pipe})
+    target_link_libraries(roadpilot_input_semantic_test PRIVATE roadpilot_input_core)
+    set_target_properties(roadpilot_input_semantic_test PROPERTIES OUTPUT_NAME "roadpilot-input-semantic"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin"
+      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin")
+
+    add_executable(roadpilot_measure_test tools/measure.cpp)
+    target_compile_definitions(roadpilot_measure_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX ${_semantic_test_pipe})
+    target_include_directories(roadpilot_measure_test PRIVATE src)
+    target_link_libraries(roadpilot_measure_test PRIVATE roadpilot_input_core)
+
+    add_executable(roadpilot_semantic_host_tests tests/plugin_host_tests.cpp)
+    target_include_directories(roadpilot_semantic_host_tests PRIVATE ${_scs_includes})
+    target_link_libraries(roadpilot_semantic_host_tests PRIVATE roadpilot_input_core)
+    target_compile_definitions(roadpilot_semantic_host_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+      ROADPILOT_SEMANTIC
+      ROADPILOT_PLUGIN_PATH="$<TARGET_FILE:roadpilot_input_semantic_test>"
+      ROADPILOT_MEASURE_PATH="$<TARGET_FILE:roadpilot_measure_test>")
+    if(MSVC)
+      target_compile_options(roadpilot_semantic_host_tests PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    add_dependencies(roadpilot_semantic_host_tests roadpilot_input_semantic_test roadpilot_measure_test)
+    add_test(NAME semantic_host_tests COMMAND roadpilot_semantic_host_tests)
+    set_tests_properties(semantic_host_tests PROPERTIES TIMEOUT 120)
   endif()
 endif()

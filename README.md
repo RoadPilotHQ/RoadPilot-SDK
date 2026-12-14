@@ -11,7 +11,17 @@ working with throttle and brake only). There is no driving logic in this reposit
 
 ## Status
 
-Phase 4.3 (steering input support) is completed in this repository: protocol v2, the steering axis (index 2) and tests. **There is currently no RoadPilot input sender and no steering activation UI**, and no driving logic. The 50 ms command refresh interval is a requirement for that future sender, not an existing, verified capability. Nothing here has been tested in ATS or ETS2 (see [Test status](#test-status)); the fake-host tests do not prove in-game control.
+Two plugins are built from one source:
+
+| Plugin | Setup in game | Protocol and pipe | Steering value |
+|---|---|---|---|
+| `roadpilot-input.dll` | select the controller and bind three axes | v1/v2, `roadpilot-input-v1` | wheel position |
+| `roadpilot-input-semantic.dll` | none | v3, `roadpilot-input-v3` | turning of the wheel |
+
+The semantical one is meant to replace the generic one. The generic one stays until the
+semantical one is verified for steering while driving, in ATS and in ETS2. What has been tested
+is listed in [docs/input/semantic-input.md](docs/input/semantic-input.md). The sections below on
+installing and binding describe the generic plugin.
 
 | Item | Value |
 |---|---|
@@ -28,7 +38,8 @@ All values and rules are specified in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - `src/input_protocol.*`: wire format parser/encoder (platform independent)
 - `src/input_state.*`: arm/disarm, clamping, brake priority, steering gates, rate limit and stale timeouts (platform independent)
 - `src/pipe_server.*`: Windows named pipe transport (no SDK, no meaning of messages)
-- `src/plugin.cpp`: SCS SDK callbacks only
+- `src/plugin.cpp`: SCS SDK callbacks only, built as generic and as semantical plugin
+- `tools/measure.cpp`: test sequences for the semantical plugin
 - `docs/PROTOCOL.md`: message formats (v1 and v2), steering rules, timeouts, client heartbeat requirements and fail-safe rules (the authoritative specification)
 - `tests/`: `core_tests` (no game, no SDK) and `plugin_host_tests` (loads the DLL into a fake host)
 
@@ -47,7 +58,9 @@ ctest --test-dir build -C Release --output-on-failure
 and the ETS2/ATS input headers; otherwise configuration stops with a list of the missing
 files. To build and test only the SDK-independent logic, add `-DROADPILOT_BUILD_PLUGIN=OFF`.
 
-Output: `build\Release\roadpilot-input.dll`.
+Output in `build\Release\`: `roadpilot-input.dll`, `roadpilot-input-semantic.dll` and
+`roadpilot-input-measure.exe` (sends test inputs, see
+[semantic-input.md](docs/input/semantic-input.md)).
 
 ## Install and activate
 

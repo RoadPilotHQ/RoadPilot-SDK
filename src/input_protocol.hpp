@@ -11,6 +11,9 @@ namespace roadpilot::input {
 constexpr std::uint32_t kMagic = 0x4E495052u;  // bytes 'R' 'P' 'I' 'N' on the wire
 constexpr std::uint16_t kProtocolVersion = 1;    // throttle + brake (16 bytes)
 constexpr std::uint16_t kProtocolVersionV2 = 2;  // adds steering (20 bytes)
+// Version 3 has the layout of version 2 for a semantical device, where the steering value is
+// the speed of turning the wheel and not its position.
+constexpr std::uint16_t kProtocolVersionSemantic = 3;
 constexpr std::size_t kMessageSize = 16;         // v1 size
 constexpr std::size_t kMessageSizeV2 = 20;
 constexpr std::uint8_t kFlagSteeringEnabled = 0x01;  // v2 flags byte (offset 7), bit 0
@@ -68,6 +71,12 @@ std::array<std::uint8_t, kStatusSize> encode_status(const Status& status);
 // field must match the size. On anything but Ok, `out` is left in the safe default
 // (disabled, all values 0, steering disabled).
 ParseStatus parse_message(const std::uint8_t* data, std::size_t size, Command& out);
+
+// The message a plugin variant may parse: version 2 bytes for the generic device, and for the
+// semantical one a version 3 message rewritten to them. False if this variant must not accept
+// the message: the two read the steering value differently, so neither takes the other's.
+bool accept_version(const std::uint8_t* data, std::size_t size, bool semantical,
+                    std::array<std::uint8_t, kMessageSizeV2>& out);
 
 // v1 encoding; steering fields of `command` are ignored.
 std::array<std::uint8_t, kMessageSize> encode_message(const Command& command);
