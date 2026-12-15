@@ -28,7 +28,7 @@ to keyboard and wheel.
 | Brake reaches the game | tested in game | not verified |
 | Steering value turns the wheel left and right | tested in game | not verified |
 | Neutral, and release at the end of a run | tested in game | not verified |
-| What a steering value means (rate or digital, how fast) | **not measured** | not verified |
+| What a steering value means (rate or digital, how fast) | measured standing: proportional, 20 deg/s per unit | not verified |
 | Wheel behaviour while rolling | not verified | not verified |
 | Works on a new profile with default controls | **not confirmed** | not verified |
 
@@ -38,11 +38,21 @@ fake host of the tests.
 
 ## What the steering value means
 
-It is **not a wheel position**. In the ATS test a right command turned the wheels from the left
-position back towards the centre, and an earlier attempt showed the wheel turning for as long as
-the value was not zero and staying where it was at zero. So the value is either a turning speed
-or, like a held key, a direction only. A client must therefore regulate the measured wheel angle
-and must not expect the wheel to return to centre at zero.
+It is **not a wheel position**. Measured in ATS on 2026-12-15 (truck standing, steps of +/-0.05,
+0.1, 0.2 and 0.4, each followed by 0; evaluated with RoadPilot's `tools/drive-analysis`):
+
+- The value is a **turning speed, proportional to the value**: 20 degrees per second per unit
+  (17.8 to 21.0 over the steps), about 8 degrees per second at 0.4. It is not a held key.
+- Positive turns the wheel in the direction of a rising `wheelSteeringRot`; negative the other
+  way, equally fast.
+- The wheel starts after 0.04 to 0.14 s, stops within 0.5 degrees of a 0, and then **stays**: no
+  drift, no centring while standing.
+- The telemetry's `steeringInput` shows only the sign (+/-1), not the magnitude. A client must
+  regulate on the wheel angle (`wheelSteeringRot` x 360).
+- Not measured: values above 0.4, a rolling truck, ETS2.
+
+A client must therefore regulate the measured wheel angle and must not expect the wheel to
+return to centre at zero.
 
 This is why the two plugins have different pipes and protocol versions
 ([PROTOCOL.md](../PROTOCOL.md)): a steering value meant as a position must never reach a game
