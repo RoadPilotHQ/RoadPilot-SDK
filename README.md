@@ -67,9 +67,14 @@ Output in `build\Release\`: `roadpilot-input.dll`, `roadpilot-input-semantic.dll
 1. Copy `roadpilot-input.dll` to `<game install>\bin\win_x64\plugins\` (create `plugins`
    if it does not exist) for ATS and/or ETS2. Alternatively register the DLL path as a
    string value under `HKLM\SOFTWARE\SCS Software\<Euro Truck Simulator 2|American Truck Simulator>\Plugins`.
+   Take the DLLs from `build\Release` only. `build\test-plugin` holds test builds
+   (`*-TEST-ONLY.dll`) that listen on test pipes and are never installed in a game.
 2. Start the game. On first start with an SDK plugin the game asks whether to activate it
    (a warning dialog about third-party plugins); confirm. The game log should contain
-   `[roadpilot-input] ready, waiting for pipe client`.
+   `[roadpilot-input] listening on \\.\pipe\roadpilot-input-v1` (`-v3` for the semantical
+   plugin) followed by `ready, waiting for pipe client`. "Ready" is only logged once the pipe
+   exists. `cannot create pipe ...` means no client can connect (the name is taken or access
+   is denied); `TEST BUILD` means a test DLL was installed by mistake.
 3. Remove the DLL (and registry value) to uninstall.
 
 ## Manual axis assignment in game

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "amtrucks/scssdk_ats.h"
 #include "amtrucks/scssdk_input_ats.h"
@@ -43,6 +44,9 @@ constexpr const char* kBrakeName = "brake";
 constexpr const char* kDeviceName = "roadpilot_input";
 constexpr const char* kRegistered = "[roadpilot-input] generic device registered";
 #endif
+
+// How long the load waits for the pipe thread to try creating the pipe.
+constexpr unsigned kPipeWaitMs = 2000;
 
 constexpr scs_u32_t kThrottleIndex = 0;
 constexpr scs_u32_t kBrakeIndex = 1;
@@ -225,6 +229,9 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
   g_plugin = std::make_unique<Plugin>();
   g_plugin->log = p->common.log;
   g_plugin->message("[roadpilot-input] plugin loaded");
+#ifdef ROADPILOT_TEST_BUILD
+  g_plugin->message("[roadpilot-input] TEST BUILD on a test pipe, not for the game");
+#endif
 
   static const scs_input_device_input_t inputs[kInputCount] = {
       {kThrottleName, "Throttle", SCS_VALUE_TYPE_float},
@@ -256,7 +263,19 @@ SCSAPI_RESULT scs_input_init(const scs_u32_t version, const scs_input_init_param
     g_plugin.reset();
     return SCS_RESULT_generic_error;
   }
-  p->common.log(SCS_LOG_TYPE_message, "[roadpilot-input] ready, waiting for pipe client");
+  // "Ready" is only claimed once the pipe exists. If it cannot be created (the name is taken,
+  // or access is denied) the thread keeps trying, so the plugin stays loaded, but the log
+  // says that no client can connect, with the name and the Windows error.
+  unsigned long pipe_error = 0;
+  if (g_plugin->pipe->wait_created(kPipeWaitMs, &pipe_error)) {
+    g_plugin->message(("[roadpilot-input] listening on " + g_plugin->pipe->name()).c_str());
+    p->common.log(SCS_LOG_TYPE_message, "[roadpilot-input] ready, waiting for pipe client");
+  } else {
+    g_plugin->message(("[roadpilot-input] cannot create pipe " + g_plugin->pipe->name() +
+                       " (windows error " + std::to_string(pipe_error) +
+                       "), retrying: no client can connect")
+                          .c_str());
+  }
   return SCS_RESULT_ok;
 }
 

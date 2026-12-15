@@ -40,6 +40,13 @@ class PipeServer {
   bool start();
   void stop();
 
+  // Waits until the server thread has tried to create the pipe, at most `timeout_ms`. True if
+  // the pipe exists (a client can connect). False: it could not be created, or the thread has
+  // not got that far; `error` then holds the Windows error of the last attempt (0 if none yet).
+  // The thread keeps retrying, so this can turn true later.
+  bool wait_created(unsigned timeout_ms, unsigned long* error = nullptr);
+  const std::string& name() const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

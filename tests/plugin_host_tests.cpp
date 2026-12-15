@@ -407,6 +407,10 @@ static void run_session(init_fn_t init, shutdown_fn_t shutdown, const char* game
   g_log.clear();
   CHECK(init(SCS_INPUT_VERSION_1_00, &params) == SCS_RESULT_ok);
   CHECK(g_register_calls == 1);
+  // "ready" is only logged once the pipe exists, and the log names it.
+  CHECK(logged("listening on ") != std::string::npos);
+  CHECK(logged(kDefaultPipeName) != std::string::npos);
+  CHECK(logged("TEST BUILD") != std::string::npos);
   // Generic: a controller with axes that the player binds. Semantical: named like game mixes.
   CHECK(g_device.type == (kSemantical ? SCS_INPUT_DEVICE_TYPE_semantical
                                       : SCS_INPUT_DEVICE_TYPE_generic));

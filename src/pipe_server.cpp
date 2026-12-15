@@ -3,6 +3,9 @@
 #include <windows.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 namespace roadpilot::input {
@@ -15,6 +18,22 @@ struct PipeServer::Impl {
   HANDLE stop_event = nullptr;
   std::thread thread;
   std::atomic<bool> running{false};
+  // Whether the pipe could be created: the answer of the thread to start().
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool attempted = false;
+  bool created = false;
+  DWORD error = 0;
+
+  void report(bool ok, DWORD code) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      attempted = true;
+      created = ok;
+      error = ok ? 0 : code;
+    }
+    changed.notify_all();
+  }
 
   Impl(std::string n, MessageSink& s) : name(std::move(n)), sink(s) {}
 
@@ -97,12 +116,15 @@ struct PipeServer::Impl {
           PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
           256, 256, 0, nullptr);
       if (pipe == INVALID_HANDLE_VALUE) {
+        report(false, GetLastError());
         if (WaitForSingleObject(stop_event, 500) == WAIT_OBJECT_0) break;
         continue;
       }
+      report(true, 0);
       serve(pipe, io_event);
       CloseHandle(pipe);
     }
+    if (!io_event) report(false, GetLastError());
     if (io_event) CloseHandle(io_event);
   }
 };
@@ -111,6 +133,16 @@ PipeServer::PipeServer(std::string pipe_name, MessageSink& sink)
     : impl_(std::make_unique<Impl>(std::move(pipe_name), sink)) {}
 
 PipeServer::~PipeServer() { stop(); }
+
+bool PipeServer::wait_created(unsigned timeout_ms, unsigned long* error) {
+  std::unique_lock<std::mutex> lock(impl_->mutex);
+  impl_->changed.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                          [this] { return impl_->attempted; });
+  if (error) *error = impl_->error;
+  return impl_->attempted && impl_->created;
+}
+
+const std::string& PipeServer::name() const { return impl_->name; }
 
 bool PipeServer::start() {
   if (impl_->running.exchange(true)) return true;

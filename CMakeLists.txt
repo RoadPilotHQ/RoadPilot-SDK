@@ -92,10 +92,12 @@ if(ROADPILOT_BUILD_TESTS)
     add_library(roadpilot_input_plugin_test SHARED src/plugin.cpp src/pipe_server.cpp src/roadpilot_input.def)
     target_include_directories(roadpilot_input_plugin_test PRIVATE ${_scs_includes})
     target_compile_definitions(roadpilot_input_plugin_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+      ROADPILOT_TEST_BUILD
       ROADPILOT_PIPE_NAME="\\\\\\\\.\\\\pipe\\\\roadpilot-input-test")
     target_link_libraries(roadpilot_input_plugin_test PRIVATE roadpilot_input_core)
-    # Same file name as the shipped DLL (the .def names it), in a directory of its own.
-    set_target_properties(roadpilot_input_plugin_test PROPERTIES OUTPUT_NAME "roadpilot-input"
+    # A file name of its own: a test DLL listens on a test pipe, and one that was copied into a
+    # game by mistake as "roadpilot-input.dll" is exactly what happened on 2026-12-15.
+    set_target_properties(roadpilot_input_plugin_test PROPERTIES OUTPUT_NAME "roadpilot-input-TEST-ONLY"
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin"
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin")
     if(MSVC)
@@ -119,9 +121,9 @@ if(ROADPILOT_BUILD_TESTS)
     add_library(roadpilot_input_semantic_test SHARED src/plugin.cpp src/pipe_server.cpp src/roadpilot_input_semantic.def)
     target_include_directories(roadpilot_input_semantic_test PRIVATE ${_scs_includes})
     target_compile_definitions(roadpilot_input_semantic_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
-      ROADPILOT_SEMANTIC ${_semantic_test_pipe})
+      ROADPILOT_TEST_BUILD ROADPILOT_SEMANTIC ${_semantic_test_pipe})
     target_link_libraries(roadpilot_input_semantic_test PRIVATE roadpilot_input_core)
-    set_target_properties(roadpilot_input_semantic_test PROPERTIES OUTPUT_NAME "roadpilot-input-semantic"
+    set_target_properties(roadpilot_input_semantic_test PROPERTIES OUTPUT_NAME "roadpilot-input-semantic-TEST-ONLY"
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin"
       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test-plugin")
 
@@ -143,5 +145,19 @@ if(ROADPILOT_BUILD_TESTS)
     add_dependencies(roadpilot_semantic_host_tests roadpilot_input_semantic_test roadpilot_measure_test)
     add_test(NAME semantic_host_tests COMMAND roadpilot_semantic_host_tests)
     set_tests_properties(semantic_host_tests PROPERTIES TIMEOUT 120)
+
+    # Both test plugins in one process, as in the game: pipes, protocols, loss and shutdown.
+    add_executable(roadpilot_plugin_pipe_tests tests/plugin_pipe_tests.cpp)
+    target_include_directories(roadpilot_plugin_pipe_tests PRIVATE ${_scs_includes})
+    target_link_libraries(roadpilot_plugin_pipe_tests PRIVATE roadpilot_input_core)
+    target_compile_definitions(roadpilot_plugin_pipe_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+      ROADPILOT_GENERIC_PLUGIN_PATH="$<TARGET_FILE:roadpilot_input_plugin_test>"
+      ROADPILOT_SEMANTIC_PLUGIN_PATH="$<TARGET_FILE:roadpilot_input_semantic_test>")
+    if(MSVC)
+      target_compile_options(roadpilot_plugin_pipe_tests PRIVATE /W4 /permissive- /utf-8)
+    endif()
+    add_dependencies(roadpilot_plugin_pipe_tests roadpilot_input_plugin_test roadpilot_input_semantic_test)
+    add_test(NAME plugin_pipe_tests COMMAND roadpilot_plugin_pipe_tests)
+    set_tests_properties(plugin_pipe_tests PROPERTIES TIMEOUT 60)
   endif()
 endif()

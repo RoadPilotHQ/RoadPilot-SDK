@@ -129,8 +129,11 @@ int main(int argc, char** argv) {
   const HANDLE pipe = CreateFileA(kDefaultPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                   OPEN_EXISTING, 0, nullptr);
   if (pipe == INVALID_HANDLE_VALUE) {
-    std::printf("cannot open %s: is the game running with roadpilot-input-semantic.dll?\n",
-                kDefaultPipeName);
+    std::printf(
+        "cannot open %s (windows error %lu): is the game running with roadpilot-input-semantic.dll?\n"
+        "  The game log must contain \"listening on %s\". If it names another pipe or says\n"
+        "  \"TEST BUILD\", a test DLL (build\\test-plugin) was installed: use build\\Release.\n",
+        kDefaultPipeName, static_cast<unsigned long>(GetLastError()), kDefaultPipeName);
     return 1;
   }
   DWORD mode = PIPE_READMODE_MESSAGE;
