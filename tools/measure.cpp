@@ -41,9 +41,17 @@ constexpr Step kRolling[] = {
     {0, 0, 0.1f, 1}, {0, 0, 0, 6}, {0, 0, -0.1f, 1}, {0, 0, 0, 6},
 };
 
+// The same, stronger and longer, for a truck rolling at a steady speed with NO input of the
+// player (neither keyboard nor wheel): steps of 0.2 and 0.4 show how fast the wheel turns while
+// rolling, and the neutral stretches whether it returns by itself.
+constexpr Step kRollingHandsOff[] = {
+    {0, 0, 0.2f, 1.5}, {0, 0, 0, 6}, {0, 0, -0.2f, 1.5}, {0, 0, 0, 6},
+    {0, 0, 0.4f, 1},   {0, 0, 0, 6}, {0, 0, -0.4f, 1},   {0, 0, 0, 6},
+};
+
 int usage() {
   std::printf(
-      "usage: roadpilot-input-measure <pedals|steering|rolling> [delay] [time-scale]\n"
+      "usage: roadpilot-input-measure <pedals|steering|rolling|rolling-hands-off> [delay] [time-scale]\n"
       "  delay: seconds before the first input (default 10)\n"
       "  time-scale: 0.02..1, shortens every step (for tests)\n");
   return 2;
@@ -122,7 +130,8 @@ int main(int argc, char** argv) {
   const bool pedals = std::strcmp(argv[1], "pedals") == 0;
   const bool steering = std::strcmp(argv[1], "steering") == 0;
   const bool rolling = std::strcmp(argv[1], "rolling") == 0;
-  if (!(pedals || steering || rolling) || !(delay >= 0.0 && delay <= 60.0) ||
+  const bool hands_off = std::strcmp(argv[1], "rolling-hands-off") == 0;
+  if (!(pedals || steering || rolling || hands_off) || !(delay >= 0.0 && delay <= 60.0) ||
       !(scale >= 0.02 && scale <= 1.0)) {
     return usage();
   }
@@ -140,7 +149,8 @@ int main(int argc, char** argv) {
   SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
   const int result = pedals     ? run(pipe, kPedals, delay, scale)
                      : steering ? run(pipe, kSteering, delay, scale)
-                                : run(pipe, kRolling, delay, scale);
+                     : hands_off ? run(pipe, kRollingHandsOff, delay, scale)
+                                 : run(pipe, kRolling, delay, scale);
   CloseHandle(pipe);
   return result;
 }

@@ -77,6 +77,7 @@ recorder (read only), which holds steering input, effective steering, wheel angl
 | `roadpilot-input-measure pedals` | standing, parking brake on, neutral gear | throttle 0.1, 0.3; brake 0.2, 0.6 |
 | `roadpilot-input-measure steering` | standing as above | pairs of +/-0.05, 0.1, 0.2, 0.4 with pauses |
 | `roadpilot-input-measure rolling` | you keep it rolling slowly on free ground | +/-0.1 for 1 s, 6 s neutral |
+| `roadpilot-input-measure rolling-hands-off` | rolling at a steady speed, **no keyboard or wheel input at all** | +/-0.2 for 1.5 s, +/-0.4 for 1 s, 6 s neutral between |
 
 The first input follows after 10 s (second argument changes it). The run stops and disarms when
 the game stops polling. Ctrl+C aborts; the plugin then releases.
